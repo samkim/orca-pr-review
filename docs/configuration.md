@@ -64,6 +64,7 @@ rule when it is untrusted.
 | `WINDOW_DAYS` | `1-5` | Cron day-of-week field. `*` is every day. |
 | `WINDOW_START_HOUR` | `9` | First hour of the window, inclusive, local time. |
 | `WINDOW_END_HOUR` | `15` | Last hour a run starts, inclusive. |
+| `CLOSE_DELAY_SECONDS` | `120` | Once a run's reviews finish, its dispatcher tab closes this many seconds later, so the dispatcher agent can report first. A run with nothing to review closes the same way; a run whose dispatch failed before starting any review keeps its tab. |
 
 The automation's cron line is built from these when it is created. If you
 change them later, recreate the automation or edit its trigger in Orca. The

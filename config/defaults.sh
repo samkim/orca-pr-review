@@ -44,6 +44,11 @@ MAX_REVIEW_ROUNDS=3       # total reviews per PR, the first one included
 WINDOW_DAYS="1-5"         # cron day-of-week field: 1-5 = Mon..Fri, * = every day
 WINDOW_START_HOUR=9       # inclusive
 WINDOW_END_HOUR=15        # inclusive: the last run starts at this hour
+# Once a run's reviews finish, its dispatcher tab closes this many seconds later.
+# The delay lets the dispatcher agent report first; Orca marks a run whose tab
+# closes before that as dispatch_failed. A run with nothing to review closes the
+# same way; a run whose dispatch failed before starting any review keeps its tab.
+CLOSE_DELAY_SECONDS=120
 
 # --- Review stages ----------------------------------------------------------------
 # Which parts of the review run. "validate" always runs whatever is listed here:

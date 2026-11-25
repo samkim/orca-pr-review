@@ -319,7 +319,9 @@ manual_selection() {
 # dispatch [--pr N] [--dry-run] [--close-when-done]
 #   --close-when-done: after launching, wait until every review this run
 #   started reaches a terminal ledger state, then close this run's terminal tab
-#   (ORCA_TERMINAL_HANDLE). Only the automation's dispatcher session passes it.
+#   (ORCA_TERMINAL_HANDLE) CLOSE_DELAY_SECONDS later. A run that failed before
+#   starting any review keeps its tab, so its error stays readable. Only the
+#   automation's dispatcher session passes it.
 cmd_dispatch() {
   require_repo_config
   local only_pr="" dry=0 close_when_done=0 rc=0
@@ -333,13 +335,14 @@ cmd_dispatch() {
     esac
   done
   DISPATCH_STARTED=()
+  DISPATCH_LAUNCH_FAILED=0   # launches that failed; read by dispatch_close_when_done
   DISPATCH_LOCKED=0
   if [ "${ALLOW_SESSION_CONFIG:-0}" = 1 ] && [ -z "$only_pr" ]; then
     die "--allow-session-config needs --pr N: it overrides the check for one PR you have looked at"
   fi
   dispatch_run "$only_pr" "$dry" || rc=$?
   if [ "$close_when_done" = 1 ]; then
-    dispatch_close_when_done || rc=$?
+    dispatch_close_when_done "$rc" || rc=$?
   fi
   return "$rc"
 }
@@ -496,6 +499,7 @@ dispatch_run() {
       ledger_with_lock ledger_set_locked "$pr" failed sha="$sha" stage=dispatch reason="$reason" worktree="$wt" round="$round" attempt="$attempt" \
         || echo "could not record the dispatch failure of #$pr in the ledger"
       echo "failed $what #$pr: $reason"
+      DISPATCH_LAUNCH_FAILED=$((DISPATCH_LAUNCH_FAILED + 1))
     fi
   done
 
@@ -528,11 +532,23 @@ dispatch_expire_one_locked() {
 }
 
 # dispatch_close_when_done: wait until every review in DISPATCH_STARTED reaches a
-# terminal ledger state (reviewed, submitted, failed), then close this run's tab.
-# A dispatched entry older than STALE_HOURS has no live session behind it: it is
-# recorded as failed here, which frees its slot, and counts as finished.
-# CLOSE_WAIT_MINUTES (default 360) bounds the wait; past it the tab stays open.
+# terminal ledger state (reviewed, submitted, failed), then schedule this run's
+# tab to close. A dispatched entry older than STALE_HOURS has no live session
+# behind it: it is recorded as failed here, which frees its slot, and counts as
+# finished. CLOSE_WAIT_MINUTES (default 360) bounds the wait; past it the tab
+# stays open.
+#
+# The tab belongs to the dispatcher agent that is running this command, and Orca
+# marks the automation run complete only when that agent reports back. Closing
+# the tab here, before this command returns, kills the agent first and Orca
+# records the run as dispatch_failed. So the close is handed to a detached
+# process that waits CLOSE_DELAY_SECONDS. <dispatch_rc> is dispatch_run's exit
+# status. When it failed, or every launch failed (DISPATCH_LAUNCH_FAILED), and no
+# review started, the tab stays open so the error can be read there. A run that
+# found nothing to do (nothing eligible, outside the window, another dispatch
+# holding the lock) closes like any other.
 dispatch_close_when_done() {
+  local dispatch_rc=${1:-0}
   # Release the repo lock before waiting, so backfills from review sessions can run.
   if [ "$DISPATCH_LOCKED" = 1 ]; then
     rmdir "$LOCK_DIR.dispatch" 2>/dev/null || true
@@ -568,15 +584,44 @@ dispatch_close_when_done() {
 
   dispatch_remove_merged_worktrees
 
+  if [ ${#DISPATCH_STARTED[@]} -eq 0 ] && { [ "$dispatch_rc" != 0 ] || [ "${DISPATCH_LAUNCH_FAILED:-0}" -gt 0 ]; }; then
+    if [ "$dispatch_rc" != 0 ]; then
+      log "dispatch failed (exit $dispatch_rc) and started no reviews; leaving this session open so the error can be read"
+    else
+      log "all ${DISPATCH_LAUNCH_FAILED} launch(es) failed and no review started; leaving this session open so the error can be read"
+    fi
+    return 0
+  fi
   if [ -z "${ORCA_TERMINAL_HANDLE:-}" ]; then
     log "ORCA_TERMINAL_HANDLE is not set; not closing this session"
     return 0
   fi
-  log "all ${#DISPATCH_STARTED[@]} review(s) this run started are complete; closing this session"
-  if ! orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab --json >/dev/null 2>&1; then
-    log "orca terminal close failed for $ORCA_TERMINAL_HANDLE"
-    return 1
+  if [ ${#DISPATCH_STARTED[@]} -eq 0 ]; then
+    log "this run started no reviews; closing this session in ${CLOSE_DELAY_SECONDS}s"
+  else
+    log "all ${#DISPATCH_STARTED[@]} review(s) this run started are complete; closing this session in ${CLOSE_DELAY_SECONDS}s"
   fi
+  dispatch_schedule_close "$ORCA_TERMINAL_HANDLE" "$CLOSE_DELAY_SECONDS"
+}
+
+# dispatch_schedule_close <handle> <delay>: close the terminal tab <handle> after
+# <delay> seconds, from a detached process that outlives this command, so the
+# agent in that tab can report before it goes. The detached process has no
+# terminal to report to, so a failed close is appended to $STATE_DIR/close.log.
+dispatch_schedule_close() {
+  local handle=$1 delay=$2 errlog="$STATE_DIR/close.log"
+  case "$delay" in
+    ''|*[!0-9]*) log "CLOSE_DELAY_SECONDS='$delay' is not a whole number; using 120"; delay=120 ;;
+  esac
+  # nohup: the close below tears down this tab's session, and the closer must not
+  # die of SIGHUP before its own close call returns.
+  nohup bash -c '
+    sleep "$1"
+    if ! out=$(orca terminal close --terminal "$2" --tab --json 2>&1); then
+      printf "[%s] orca terminal close failed for %s: %s\n" "$(date "+%F %T")" "$2" "$(head -c 300 <<<"$out")" >>"$3"
+    fi
+  ' _ "$delay" "$handle" "$errlog" >/dev/null 2>&1 &
+  disown
 }
 
 # dispatch_remove_merged_worktrees: delete the Orca worktree of every ledger entry

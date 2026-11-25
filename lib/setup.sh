@@ -264,7 +264,8 @@ config_write_key() {
 automation_cli() { printf '%q --repo %q' "$SHIM_PATH" "$REPO_SLUG"; }
 automation_precheck() { printf '%s select --check' "$(automation_cli)"; }
 automation_prompt() {
-  # --close-when-done waits (up to hours) for the reviews to finish so their
-  # tabs can be closed, so the agent runs it in the background.
+  # --close-when-done waits (up to hours) for the reviews to finish, then closes
+  # the dispatcher's tab CLOSE_DELAY_SECONDS later, after the agent has reported.
+  # The agent runs it in the background because of the long wait.
   printf 'Run `%s dispatch --close-when-done` in the background, because it can run for hours. Wait for it to finish, then report its output verbatim. Do not do anything else.' "$(automation_cli)"
 }
