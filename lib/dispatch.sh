@@ -397,7 +397,7 @@ dispatch_run() {
   count=$(jq length <<<"$selected") || { echo "selection is not JSON; nothing dispatched"; return 1; }
   if [ "$count" -eq 0 ]; then
     echo "no PRs to dispatch"
-    [ "$dry" = 1 ] || dispatch_remove_merged_worktrees
+    [ "$dry" = 1 ] || dispatch_remove_finished_worktrees
     return 0
   fi
 
@@ -486,8 +486,10 @@ dispatch_run() {
     fi
 
     if [ "$ok" = "true" ]; then
+      # worktree_removed= clears the mark left by an earlier removal (a closed
+      # PR that was reopened), so this worktree is removed when the PR ends.
       ledger_with_lock ledger_set_locked "$pr" dispatched sha="$sha" worktree="$wt" model="$model" route="$route" \
-        round="$round" prev_sha="$prev" trigger="$trigger" attempt="$attempt" \
+        round="$round" prev_sha="$prev" trigger="$trigger" attempt="$attempt" worktree_removed= \
         || { echo "started $what #$pr but could not record it in the ledger"; return 1; }
       DISPATCH_STARTED+=("$pr")
       echo "started $what #$pr model=$model ($route) worktree=$wt prompt=$outcome"
@@ -503,7 +505,7 @@ dispatch_run() {
     fi
   done
 
-  [ "$dry" = 1 ] || dispatch_remove_merged_worktrees
+  [ "$dry" = 1 ] || dispatch_remove_finished_worktrees
 }
 
 # dispatch_expire_one_locked <pr>: call under ledger_with_lock. If the entry
@@ -582,7 +584,7 @@ dispatch_close_when_done() {
     sleep "${CLOSE_POLL_SECONDS:-60}"
   done
 
-  dispatch_remove_merged_worktrees
+  dispatch_remove_finished_worktrees
 
   if [ ${#DISPATCH_STARTED[@]} -eq 0 ] && { [ "$dispatch_rc" != 0 ] || [ "${DISPATCH_LAUNCH_FAILED:-0}" -gt 0 ]; }; then
     if [ "$dispatch_rc" != 0 ]; then
@@ -624,11 +626,13 @@ dispatch_schedule_close() {
   disown
 }
 
-# dispatch_remove_merged_worktrees: delete the Orca worktree of every ledger entry
-# whose PR has merged. Plain removal only: no --force, so uncommitted work blocks
-# it, and the git branch is kept. Entries are marked worktree_removed afterwards.
-dispatch_remove_merged_worktrees() {
-  local pr entry wt state out
+# dispatch_remove_finished_worktrees: delete the Orca worktree of every ledger
+# entry whose PR has merged or closed. Plain removal only: no --force, so
+# uncommitted work blocks it, and the git branch is kept. Entries are marked
+# worktree_removed afterwards. A closed PR that is reopened gets a new
+# pr-N-review worktree on its next dispatch, which clears the mark.
+dispatch_remove_finished_worktrees() {
+  local pr entry wt state how out
   while IFS= read -r pr; do
     entry=$(ledger_get "$pr")
     wt=$(jq -r '.worktree // empty' <<<"$entry")
@@ -636,20 +640,24 @@ dispatch_remove_merged_worktrees() {
     [ -z "$(jq -r '.worktree_removed // empty' <<<"$entry")" ] || continue
     state=$(gh_retry pr view "$pr" --repo "$REPO_SLUG" --json state -q .state) \
       || { log "#$pr: could not read PR state; worktree kept"; continue; }
-    [ "$state" = MERGED ] || continue
+    case "$state" in
+      MERGED) how=merged ;;
+      CLOSED) how=closed ;;
+      *) continue ;;
+    esac
     if out=$(orca worktree rm --worktree "id:$wt" --json 2>&1); then
-      log "#$pr merged: removed worktree $wt"
+      log "#$pr $how: removed worktree $wt"
       # Safe to continue: the next run tries the removal again, finds the
       # worktree gone (selector_not_found) and records it then.
       ledger_with_lock ledger_mark_removed "$pr" \
         || log "#$pr: removed worktree $wt but could not mark it removed in $LEDGER; the next run retries"
     elif grep -q selector_not_found <<<"$out"; then
       # Already removed from Orca outside this plugin: record it so it is not retried.
-      log "#$pr merged: worktree $wt was already gone from Orca"
+      log "#$pr $how: worktree $wt was already gone from Orca"
       ledger_with_lock ledger_mark_removed "$pr" \
         || log "#$pr: could not mark worktree $wt removed in $LEDGER; the next run retries"
     else
-      log "#$pr merged: worktree removal failed, kept: $(head -c 300 <<<"$out")"
+      log "#$pr $how: worktree removal failed, kept: $(head -c 300 <<<"$out")"
     fi
   done < <(jq -r 'keys[]' "$LEDGER")
 }

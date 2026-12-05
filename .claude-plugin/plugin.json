@@ -1,7 +1,7 @@
 {
   "name": "orca-pr-review",
   "description": "Scheduled, unattended pull request reviews in Orca worktrees: a concerns pass, /code-review focused on those concerns, adversarial validation, posted as a pending GitHub review.",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "author": {
     "name": "Sam Kim"
   },

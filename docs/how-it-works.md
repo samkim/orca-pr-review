@@ -28,6 +28,11 @@ When a review finishes and frees a slot, it calls `orca-pr-review backfill`,
 which starts the dispatcher again if more PRs are waiting and the window is
 still open.
 
+Each dispatch also deletes the `pr-N-review` worktree of every PR in the
+ledger that has merged or closed. The removal is not forced, so a worktree
+with uncommitted changes is kept and logged, and the git branch is kept. If a
+closed PR is reopened, its next review runs in a new worktree.
+
 ## Selecting pull requests
 
 A PR is selected when it is:
